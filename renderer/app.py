@@ -656,17 +656,42 @@ def fetch_events(now=None):
 # "location" is the location that the weather is for (the city line shows it).
 NO_WEATHER = {"weather": (None, None, None), "forecast": None, "hourly": None, "sun": (None, None)}
 DATA = {**NO_WEATHER, "events": None, "location": None}
+SUN_FILE = os.path.join(STATE_DIR, "sun.json")
+
+
+def load_sun():
+    """(sunrise, sunset) from the state file, or (None, None)."""
+    try:
+        with open(SUN_FILE) as f:
+            rise, sett = json.load(f)
+        return datetime.fromtimestamp(rise, timezone.utc), datetime.fromtimestamp(sett, timezone.utc)
+    except Exception:
+        return None, None
+
+
+def save_sun(sun):
+    os.makedirs(os.path.dirname(SUN_FILE), exist_ok=True)
+    tmp = SUN_FILE + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump([t.timestamp() for t in sun], f)
+    os.replace(tmp, SUN_FILE)
+
+
 # The last known (sunrise, sunset), for DASH_DARK=auto. Unlike DATA["sun"], a
-# failed fetch keeps it, so the screen does not turn light at night.
-LAST_SUN = (None, None)
+# failed fetch or a restart keeps it, so the screen does not turn light at night.
+LAST_SUN = load_sun()
 
 
 def poll_once():
     global DATA, LAST_SUN
     loc = current_location()
     DATA = {**(fetch_open_meteo(loc) or NO_WEATHER), "events": fetch_events(), "location": loc}
-    if all(DATA["sun"]):
+    if all(DATA["sun"]) and DATA["sun"] != LAST_SUN:
         LAST_SUN = DATA["sun"]
+        try:
+            save_sun(LAST_SUN)
+        except Exception as e:  # keep them in memory; they are lost on restart
+            print(f"[sun] save failed: {e}", flush=True)
 
 
 def is_dark(now=None):

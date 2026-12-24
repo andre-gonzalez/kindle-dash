@@ -788,8 +788,11 @@ class DarkModeContract(unittest.TestCase):
         return datetime(2026, 7, day, hour, minute, second, tzinfo=self.BERLIN)
 
     def auto(self, sun):
-        """DASH_DARK=auto with these last known sun times."""
-        for name, value in (("DASH_DARK", "auto"), ("LAST_SUN", sun)):
+        """DASH_DARK=auto with these last known sun times, and an empty state dir."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        sun_file = str(pathlib.Path(tmp.name, "state", "sun.json"))
+        for name, value in (("DASH_DARK", "auto"), ("LAST_SUN", sun), ("SUN_FILE", sun_file)):
             patch = mock.patch.object(app, name, value)
             patch.start()
             self.addCleanup(patch.stop)
@@ -850,6 +853,48 @@ class DarkModeContract(unittest.TestCase):
             self.assertEqual(app.DATA["sun"], (None, None))  # the sun panel shows "--"
         self.assertEqual(app.LAST_SUN, (self.RISE, self.SET))
         self.assertTrue(app.is_dark(self.at(19, 23, 0)))
+
+    def poll(self, sun):
+        with (
+            mock.patch.object(app, "fetch_open_meteo", return_value={**app.NO_WEATHER, "sun": sun}),
+            mock.patch.object(app, "fetch_events", return_value=None),
+            mock.patch.object(app, "DATA", {}),
+        ):
+            app.poll_once()
+
+    def test_sun_times_survive_a_restart(self):
+        self.auto((None, None))
+        self.assertEqual(app.load_sun(), (None, None))  # the first start: no file
+        self.poll((self.RISE, self.SET))
+        app.LAST_SUN = app.load_sun()  # a restart
+        self.assertEqual(app.LAST_SUN, (self.RISE, self.SET))
+        self.assertTrue(app.is_dark(self.at(19, 23, 0)))
+        self.assertFalse(app.is_dark(self.at(20, 12, 0)))
+
+    def test_sun_times_are_saved_only_when_they_change(self):
+        self.auto((None, None))
+        with mock.patch.object(app, "save_sun") as save:
+            self.poll((self.RISE, self.SET))
+            self.poll((self.RISE, self.SET))
+            self.assertEqual(save.call_count, 1)
+            self.poll((self.RISE, self.SET + timedelta(days=1)))
+            self.assertEqual(save.call_count, 2)
+
+    def test_a_bad_sun_file_is_ignored(self):
+        self.auto((None, None))
+        path = pathlib.Path(app.SUN_FILE)
+        path.parent.mkdir()
+        for text in ("", "null", "[]", "[1]", "[1, null]", '["a", "b"]', "{}", "[1, 1e99]"):
+            path.write_text(text)
+            self.assertEqual(app.load_sun(), (None, None), text)
+
+    def test_a_failed_save_keeps_the_sun_times_in_memory(self):
+        self.auto((None, None))
+        app.SUN_FILE = "/dev/null/sun.json"  # not a directory
+        with contextlib.redirect_stdout(io.StringIO()) as log:
+            self.poll((self.RISE, self.SET))
+        self.assertIn("[sun] save failed", log.getvalue())
+        self.assertEqual(app.LAST_SUN, (self.RISE, self.SET))
 
     def test_dash_png_header_matches_the_frame(self):
         server = app.ThreadingHTTPServer(("127.0.0.1", 0), app.Handler)
