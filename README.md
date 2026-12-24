@@ -13,7 +13,7 @@ No glowing rectangle, no app, no cloud account. A tiny container renders a grays
 ## What it shows
 
 - **Clock + date** — big, 24-hour, minute-aligned so it never drifts.
-- **Weather now** — temperature, condition, "feels like", drawn icon (no icon fonts to ship).
+- **Weather now** — "feels like" temperature as the big number, condition, actual temperature, drawn icon (no icon fonts to ship).
 - **Forecast** — next N days (hi/lo + icon).
 - **Agenda** — today's events, merged from one or more calendars.
 - **Rain** — chance of rain for each of the next N hours, as a bar chart.
