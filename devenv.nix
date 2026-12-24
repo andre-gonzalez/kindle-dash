@@ -1,9 +1,9 @@
 {pkgs, ...}: {
-  # Python + Pillow/requests for the renderer, ruff for fmt/lint, compose to run
-  # the container locally. dejavu fonts are wired into the env so `preview` and
-  # `serve` work outside the container too.
+  # Python + the packages of renderer/requirements.txt (keep the two lists in
+  # step), ruff for fmt/lint, compose to run the container locally. dejavu fonts
+  # are wired into the env so `preview` and `serve` work outside the container too.
   packages = [
-    (pkgs.python3.withPackages (ps: with ps; [pillow requests]))
+    (pkgs.python3.withPackages (ps: with ps; [pillow requests icalendar recurring-ical-events]))
     pkgs.ruff
     pkgs.docker-compose
   ];
