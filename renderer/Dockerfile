@@ -2,7 +2,7 @@
 # Pulls time, Open-Meteo weather (forecast/rain/sun), optional ICS and Home
 # Assistant calendars and optional Claude usage, and serves it at GET /dash.png
 # for the device to fetch.
-FROM python:3.14-slim
+FROM python:3.15-slim
 
 # tzdata: local time/date on the dashboard. fonts-dejavu-core: TTFs Pillow draws
 # with (slim ships none). Both are tiny.

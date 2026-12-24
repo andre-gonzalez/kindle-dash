@@ -1,0 +1,4 @@
+# The default rules of ruff 0.12. Later versions turn on many more by default;
+# this list keeps a ruff bump (CI pin or devenv) from changing the lint result.
+[lint]
+select = ["E4", "E7", "E9", "F"]
