@@ -211,8 +211,9 @@ class LocationContract(unittest.TestCase):
         # A damaged or hand-edited file gives no location, not a crash.
         pathlib.Path(self.path).write_text('{"override": {"lat": "x"}, "last": 3}')
         self.assertEqual(app.load_location(self.path), {"override": None, "last": None})
-        pathlib.Path(self.path).write_text("not json")
-        self.assertEqual(app.load_location(self.path), {"override": None, "last": None})
+        for text in ("not json", "null", "[]", "3"):
+            pathlib.Path(self.path).write_text(text)
+            self.assertEqual(app.load_location(self.path), {"override": None, "last": None}, text)
 
     def test_a_location_change_wakes_the_poll(self):
         app.update_location(last=None)  # no change
@@ -248,6 +249,22 @@ class LocationContract(unittest.TestCase):
             start = datetime.fromisoformat(ha.call_args.kwargs["start"])
             self.assertEqual(start.utcoffset(), timedelta(hours=9))
             self.assertEqual((start.hour, start.minute), (0, 0))
+
+    def test_all_day_events_are_those_of_the_local_day(self):
+        # The Tokyo day overlaps two Sao Paulo days: HA returns the all-day
+        # events of both.
+        def all_day(first, end, summary):
+            return {"start": {"date": first}, "end": {"date": end}, "summary": summary}
+
+        start = datetime(2026, 10, 29, tzinfo=zoneinfo.ZoneInfo("Asia/Tokyo"))
+        result = app.parse_events([[
+            all_day("2026-10-28", "2026-10-29", "Yesterday"),
+            all_day("2026-10-29", "2026-10-30", "Today"),
+            all_day("2026-10-30", "2026-10-31", "Tomorrow"),
+            all_day("2026-10-27", "2026-10-31", "Trip"),
+            {"start": {"date": "2026-10-29"}, "summary": "No end"},
+        ]], start)
+        self.assertEqual({s for _, _, s in result}, {"Today", "Trip", "No end"})
 
     def test_city_label(self):
         self.assertEqual(app.location_label(None), "")
@@ -536,7 +553,7 @@ class RenderContract(unittest.TestCase):
             mock.patch.object(app, "HA_CALENDAR_ENTITIES", ["calendar.a", "calendar.b"]),
             mock.patch.object(app, "_ha", side_effect=[None, work]),
         ):
-            self.assertEqual(app.fetch_events(), [(None, "all day", "Offsite")])
+            self.assertEqual(app.fetch_events(NOW), [(None, "all day", "Offsite")])
         with (
             mock.patch.object(app, "HA_CALENDAR_ENTITIES", ["calendar.a", "calendar.b"]),
             mock.patch.object(app, "_ha", return_value=None),
