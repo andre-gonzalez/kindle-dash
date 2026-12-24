@@ -222,8 +222,11 @@ def parse_open_meteo(data, now=None):
     try:
         days = zip(daily["time"], daily["weather_code"],
                    daily["temperature_2m_max"], daily["temperature_2m_min"])
+        # Every day starts at midnight in the offset of now, also after a DST
+        # change: with TZINFO, a day after the autumn change is 23:00 the day before.
+        day_tz = timezone(timedelta(seconds=data.get("utc_offset_seconds") or 0))
         forecast = [
-            (datetime.fromtimestamp(t, TZINFO).strftime("%a"), wmo_condition(code),
+            (datetime.fromtimestamp(t, day_tz).strftime("%a"), wmo_condition(code),
              _num(hi), _num(lo))
             for t, code, hi, lo in days
         ][:FORECAST_DAYS] or None
