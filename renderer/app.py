@@ -358,7 +358,9 @@ def fetch_ics(n, url, start):
     try:
         r = requests.get(url, timeout=15)
         r.raise_for_status()
-        return parse_ics(r.text, start)
+        # The bytes, not r.text: iCal is UTF-8, but requests reads a text/*
+        # response with no charset as Latin-1.
+        return parse_ics(r.content, start)
     except requests.HTTPError as e:
         print(f"[ics] calendar {n} failed: HTTP {e.response.status_code}", flush=True)
     except Exception as e:

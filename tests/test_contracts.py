@@ -338,6 +338,16 @@ class RenderContract(unittest.TestCase):
             ("16:00", "Review (moved)"),
         ])
 
+    def test_ics_feed_without_a_charset_is_utf_8(self):
+        feed = app.requests.Response()
+        feed.status_code = 200
+        feed.encoding = "ISO-8859-1"  # what requests sets for a bare text/calendar
+        feed._content = (FIXTURES / "calendar.ics").read_bytes().replace(b"Standup", "Reunião".encode())
+        sao_paulo = zoneinfo.ZoneInfo("America/Sao_Paulo")
+        with mock.patch.object(app.requests, "get", return_value=feed):
+            events = app.fetch_ics(1, "https://secret.example/a.ics", datetime(2026, 10, 29, tzinfo=sao_paulo))
+        self.assertIn("Reunião", [ev["summary"] for ev in events])
+
     def test_agenda_merges_ics_and_ha_calendars(self):
         sao_paulo = zoneinfo.ZoneInfo("America/Sao_Paulo")
         now = datetime(2026, 10, 29, 8, 0, tzinfo=sao_paulo)
@@ -346,7 +356,7 @@ class RenderContract(unittest.TestCase):
             {"start": {"dateTime": "2026-10-29T09:30:00-03:00"}, "summary": "Standup"},
             {"start": {"dateTime": "2026-10-29T18:00:00-03:00"}, "summary": "Gym"},
         ]
-        feed = mock.Mock(text=(FIXTURES / "calendar.ics").read_bytes().decode())
+        feed = mock.Mock(content=(FIXTURES / "calendar.ics").read_bytes())
         missing = mock.Mock()
         missing.raise_for_status.side_effect = app.requests.HTTPError(
             "404 Client Error: Not Found for url: https://secret.example/b.ics",
