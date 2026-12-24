@@ -124,6 +124,20 @@ class ParserContract(unittest.TestCase):
         self.assertEqual((sett.day, sett.strftime("%H:%M")), (29, "18:18"))
         self.assertIsNone(app.parse_open_meteo({}))
 
+    def test_open_meteo_day_labels_after_the_autumn_clock_change(self):
+        # Berlin on Sat 2026-10-24; the clocks change on Sunday. Open-Meteo gives
+        # every day at midnight in the offset of now (+02:00).
+        berlin = zoneinfo.ZoneInfo("Europe/Berlin")
+        summer = timezone(timedelta(hours=2))
+        data = self.fixture_json("open-meteo-forecast.json")
+        data["utc_offset_seconds"] = 7200
+        data["daily"]["time"] = [
+            int(datetime(2026, 10, day, tzinfo=summer).timestamp()) for day in (24, 25, 26)
+        ]
+        with mock.patch.object(app, "TZINFO", berlin), mock.patch.object(app, "FORECAST_DAYS", 3):
+            result = app.parse_open_meteo(data, now=datetime(2026, 10, 24, 12, tzinfo=berlin))
+        self.assertEqual([day[0] for day in result["forecast"]], ["Sat", "Sun", "Mon"])
+
     def test_wmo_codes_map_to_ha_conditions(self):
         cases = {
             (0, 1): "sunny", (0, 0): "clear-night", (1, 0): "clear-night",
