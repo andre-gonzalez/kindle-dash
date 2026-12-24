@@ -126,6 +126,20 @@ class ParserContract(unittest.TestCase):
         self.assertEqual((sett.day, sett.strftime("%H:%M")), (29, "18:18"))
         self.assertIsNone(app.parse_open_meteo({}))
 
+    def test_open_meteo_day_labels_after_the_autumn_clock_change(self):
+        # Berlin on Sat 2026-10-24; the clocks change on Sunday. Open-Meteo gives
+        # every day at midnight in the offset of now (+02:00).
+        berlin = zoneinfo.ZoneInfo("Europe/Berlin")
+        summer = timezone(timedelta(hours=2))
+        data = self.fixture_json("open-meteo-forecast.json")
+        data["utc_offset_seconds"] = 7200
+        data["daily"]["time"] = [
+            int(datetime(2026, 10, day, tzinfo=summer).timestamp()) for day in (24, 25, 26)
+        ]
+        with mock.patch.object(app, "TZINFO", berlin), mock.patch.object(app, "FORECAST_DAYS", 3):
+            result = app.parse_open_meteo(data, now=datetime(2026, 10, 24, 12, tzinfo=berlin))
+        self.assertEqual([day[0] for day in result["forecast"]], ["Sat", "Sun", "Mon"])
+
     def test_wmo_codes_map_to_ha_conditions(self):
         cases = {
             (0, 1): "sunny", (0, 0): "clear-night", (1, 0): "clear-night",
@@ -199,8 +213,9 @@ class LocationContract(unittest.TestCase):
         # A damaged or hand-edited file gives no location, not a crash.
         pathlib.Path(self.path).write_text('{"override": {"lat": "x"}, "last": 3}')
         self.assertEqual(app.load_location(self.path), {"override": None, "last": None})
-        pathlib.Path(self.path).write_text("not json")
-        self.assertEqual(app.load_location(self.path), {"override": None, "last": None})
+        for text in ("not json", "null", "[]", "3"):
+            pathlib.Path(self.path).write_text(text)
+            self.assertEqual(app.load_location(self.path), {"override": None, "last": None}, text)
 
     def test_a_location_change_wakes_the_poll(self):
         app.update_location(last=None)  # no change
@@ -298,6 +313,22 @@ class LocationContract(unittest.TestCase):
             self.assertEqual(self.request("POST", "/location", bad)[0], 400, bad)
         self.assertEqual(app.current_location(), HOME)
         self.assertEqual(self.request("POST", "/dash.png", "")[0], 404)
+
+    def test_all_day_events_are_those_of_the_local_day(self):
+        # The Tokyo day overlaps two Sao Paulo days: HA returns the all-day
+        # events of both.
+        def all_day(first, end, summary):
+            return {"start": {"date": first}, "end": {"date": end}, "summary": summary}
+
+        start = datetime(2026, 10, 29, tzinfo=zoneinfo.ZoneInfo("Asia/Tokyo"))
+        result = app.parse_events([[
+            all_day("2026-10-28", "2026-10-29", "Yesterday"),
+            all_day("2026-10-29", "2026-10-30", "Today"),
+            all_day("2026-10-30", "2026-10-31", "Tomorrow"),
+            all_day("2026-10-27", "2026-10-31", "Trip"),
+            {"start": {"date": "2026-10-29"}, "summary": "No end"},
+        ]], start)
+        self.assertEqual({s for _, _, s in result}, {"Today", "Trip", "No end"})
 
     def test_city_label(self):
         self.assertEqual(app.location_label(None), "")
@@ -499,6 +530,16 @@ class RenderContract(unittest.TestCase):
             ("16:00", "Review (moved)"),
         ])
 
+    def test_ics_feed_without_a_charset_is_utf_8(self):
+        feed = app.requests.Response()
+        feed.status_code = 200
+        feed.encoding = "ISO-8859-1"  # what requests sets for a bare text/calendar
+        feed._content = (FIXTURES / "calendar.ics").read_bytes().replace(b"Standup", "Reunião".encode())
+        sao_paulo = zoneinfo.ZoneInfo("America/Sao_Paulo")
+        with mock.patch.object(app.requests, "get", return_value=feed):
+            events = app.fetch_ics(1, "https://secret.example/a.ics", datetime(2026, 10, 29, tzinfo=sao_paulo))
+        self.assertIn("Reunião", [ev["summary"] for ev in events])
+
     def test_agenda_merges_ics_and_ha_calendars(self):
         sao_paulo = zoneinfo.ZoneInfo("America/Sao_Paulo")
         now = datetime(2026, 10, 29, 8, 0, tzinfo=sao_paulo)
@@ -507,7 +548,7 @@ class RenderContract(unittest.TestCase):
             {"start": {"dateTime": "2026-10-29T09:30:00-03:00"}, "summary": "Standup"},
             {"start": {"dateTime": "2026-10-29T18:00:00-03:00"}, "summary": "Gym"},
         ]
-        feed = mock.Mock(text=(FIXTURES / "calendar.ics").read_bytes().decode())
+        feed = mock.Mock(content=(FIXTURES / "calendar.ics").read_bytes())
         missing = mock.Mock()
         missing.raise_for_status.side_effect = app.requests.HTTPError(
             "404 Client Error: Not Found for url: https://secret.example/b.ics",
@@ -576,7 +617,7 @@ class RenderContract(unittest.TestCase):
             mock.patch.object(app, "HA_CALENDAR_ENTITIES", ["calendar.a", "calendar.b"]),
             mock.patch.object(app, "_ha", side_effect=[None, work]),
         ):
-            self.assertEqual(app.fetch_events(), [(None, "all day", "Offsite")])
+            self.assertEqual(app.fetch_events(NOW), [(None, "all day", "Offsite")])
         with (
             mock.patch.object(app, "HA_CALENDAR_ENTITIES", ["calendar.a", "calendar.b"]),
             mock.patch.object(app, "_ha", return_value=None),

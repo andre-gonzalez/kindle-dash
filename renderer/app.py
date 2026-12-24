@@ -196,6 +196,8 @@ def load_location(path=None):
             data = json.load(f)
     except Exception:
         data = {}
+    if not isinstance(data, dict):  # valid JSON of a wrong type, e.g. null
+        data = {}
     return {"override": valid_location(data.get("override") or {}, "manual"),
             "last": valid_location(data.get("last") or {})}
 
@@ -213,6 +215,8 @@ LOCATION = load_location()
 GEO_LOCATION = None  # geo-IP location of the Kindle's current IP, when known
 # Set when the current location changes: data_poll_loop fetches at once.
 POLL_WAKE = threading.Event()
+# Every writer of the location holds this: request threads and background loops.
+LOCATION_LOCK = threading.RLock()
 
 
 def current_location():
@@ -223,14 +227,15 @@ def update_location(**changes):
     """Change the stored override and/or last location, persist them, and wake
     the data poll if the current location changed."""
     global LOCATION
-    before = current_location()
-    LOCATION = {**LOCATION, **changes}
-    try:
-        save_location(LOCATION)
-    except Exception as e:  # keep the change in memory; it is lost on restart
-        print(f"[location] save failed: {e}", flush=True)
-    if current_location() != before:
-        POLL_WAKE.set()
+    with LOCATION_LOCK:
+        before = current_location()
+        LOCATION = {**LOCATION, **changes}
+        try:
+            save_location(LOCATION)
+        except Exception as e:  # keep the change in memory; it is lost on restart
+            print(f"[location] save failed: {e}", flush=True)
+        if current_location() != before:
+            POLL_WAKE.set()
 
 
 def location_tz(loc):
@@ -323,8 +328,11 @@ def parse_open_meteo(data, now=None, tz=None):
     try:
         days = zip(daily["time"], daily["weather_code"],
                    daily["temperature_2m_max"], daily["temperature_2m_min"])
+        # Every day starts at midnight in the offset of now, also after a DST
+        # change: with tz, a day after the autumn change is 23:00 the day before.
+        day_tz = timezone(timedelta(seconds=data.get("utc_offset_seconds") or 0))
         forecast = [
-            (datetime.fromtimestamp(t, tz).strftime("%a"), wmo_condition(code),
+            (datetime.fromtimestamp(t, day_tz).strftime("%a"), wmo_condition(code),
              _num(hi), _num(lo))
             for t, code, hi, lo in days
         ][:FORECAST_DAYS] or None
@@ -377,6 +385,16 @@ def fetch_open_meteo(loc):
         return None
 
 
+def _on_day(ev, day):
+    """True if the all-day event ev is on day. Its end date is exclusive."""
+    try:
+        first = date.fromisoformat(ev["start"]["date"])
+        end = date.fromisoformat((ev.get("end") or {}).get("date") or ev["start"]["date"])
+    except Exception:
+        return True  # no usable date: show it
+    return first <= day < max(end, first + timedelta(days=1))
+
+
 def parse_events(calendars, start):
     """Merge calendar event lists into [(shown_dt, HH:MM-or-'all day', summary)].
 
@@ -385,7 +403,9 @@ def parse_events(calendars, start):
     before today (e.g. overnight) shows as '→HH:MM' (its end) with the all-day ones.
     An event with no title (e.g. from a free/busy-only share) shows as 'busy'.
     shown_dt is the time the label shows (None for 'all day'); visible_events()
-    uses it to hide events that have passed.
+    uses it to hide events that have passed. An all-day event of a different day
+    is left out: away from home, the local day overlaps two days of the HA zone,
+    and HA returns the all-day events of both.
     """
     out = {}
     for ev in (ev for data in calendars for ev in data):
@@ -400,7 +420,7 @@ def parse_events(calendars, start):
                 out.setdefault((start, summary), (None, "all day"))
         elif dt:
             out.setdefault((dt, summary), (dt, dt.strftime("%H:%M")))
-        else:
+        elif _on_day(ev, start.date()):
             out.setdefault((start, summary), (None, "all day"))
     rows = sorted(out.items(), key=lambda kv: (kv[0][0], kv[1][1] != "all day"))
     return [(at, lbl, s) for (_, s), (at, lbl) in rows]
@@ -451,7 +471,9 @@ def fetch_ics(n, url, start):
     try:
         r = requests.get(url, timeout=15)
         r.raise_for_status()
-        return parse_ics(r.text, start)
+        # The bytes, not r.text: iCal is UTF-8, but requests reads a text/*
+        # response with no charset as Latin-1.
+        return parse_ics(r.content, start)
     except requests.HTTPError as e:
         print(f"[ics] calendar {n} failed: HTTP {e.response.status_code}", flush=True)
     except Exception as e:
