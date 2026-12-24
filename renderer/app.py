@@ -12,6 +12,8 @@ Endpoints:
                               (dashboard.sh sends it on every fetch).
      [&ip=<public IPv4>]      The device's public IP, for the geo-IP location
                               (dashboard.sh sends it too).
+                              The X-Dash-Dark response header is 1 for a
+                              light-on-black frame, else 0.
   GET /location               Page to set the location by hand (a city search)
                               or go back to the automatic location.
   POST /location              The page's forms: action=set (lat, lon, tz,
@@ -54,10 +56,18 @@ TZINFO = zoneinfo.ZoneInfo(TZ)
 
 # Visual options are server-side (container env) so the device just opens
 # /dash.png with no query string. DASH_ROTATE spins the frame for sideways
-# mounting (0/90/180/270); DASH_DARK inverts to light-on-black; DASH_WIDGETS
-# picks which panels render, in order.
+# mounting (0/90/180/270); DASH_DARK inverts to light-on-black (always, or with
+# "auto" from sunset to sunrise); DASH_WIDGETS picks which panels render, in order.
 DASH_ROTATE = int(os.environ.get("DASH_ROTATE", "0"))
-DASH_DARK = os.environ.get("DASH_DARK", "0").lower() in ("1", "true", "yes", "on")
+
+
+def dark_mode(text):
+    """DASH_DARK as True, False, or "auto"."""
+    text = text.strip().lower()
+    return text if text == "auto" else text in ("1", "true", "yes", "on")
+
+
+DASH_DARK = dark_mode(os.environ.get("DASH_DARK", "0"))
 DASH_WIDGETS = [
     w.strip()
     for w in os.environ.get("DASH_WIDGETS", "clock,weather,forecast,agenda,sun,rain,usage,battery").split(",")
@@ -646,12 +656,34 @@ def fetch_events(now=None):
 # "location" is the location that the weather is for (the city line shows it).
 NO_WEATHER = {"weather": (None, None, None), "forecast": None, "hourly": None, "sun": (None, None)}
 DATA = {**NO_WEATHER, "events": None, "location": None}
+# The last known (sunrise, sunset), for DASH_DARK=auto. Unlike DATA["sun"], a
+# failed fetch keeps it, so the screen does not turn light at night.
+LAST_SUN = (None, None)
 
 
 def poll_once():
-    global DATA
+    global DATA, LAST_SUN
     loc = current_location()
     DATA = {**(fetch_open_meteo(loc) or NO_WEATHER), "events": fetch_events(), "location": loc}
+    if all(DATA["sun"]):
+        LAST_SUN = DATA["sun"]
+
+
+def is_dark(now=None):
+    """True if the frame is light-on-black now. With DASH_DARK=auto: from sunset
+    to sunrise, which is when the next sunrise comes before the next sunset.
+    Light while no sun times are known."""
+    if DASH_DARK != "auto":
+        return DASH_DARK
+    if not all(LAST_SUN):
+        return False
+    now = now or datetime.now(timezone.utc)
+    day = timedelta(days=1)
+    # A time in the past (no newer fetch yet) repeats each 24 h. A time in the
+    # future stays as it is, also when it is more than 24 h away: the next
+    # sunset can be, just after a sunset in spring.
+    rise, sett = (t if t > now else t + day * ((now - t) // day + 1) for t in LAST_SUN)
+    return rise < sett
 
 
 def data_poll_loop():
@@ -1357,12 +1389,15 @@ USAGE_NAMES = ("usage", "codex", "opencode", "openrouter")
 USAGE_ROWS = 3
 
 
-def render(rotate=None, battery=None):
+def render(rotate=None, battery=None, dark=None):
     # rotate: None → use DASH_ROTATE (the container setting). A ?rotate= query
     # can still override per-request, but the device never needs to.
     # battery: (pct, charging) the device sent with this request, or None.
+    # dark: light-on-black or not; None → is_dark().
     if rotate is None:
         rotate = DASH_ROTATE
+    if dark is None:
+        dark = is_dark()
     W, H = KINDLE_W, KINDLE_H
     img = Image.new("L", (W, H), 255)
     d = ImageDraw.Draw(img)
@@ -1420,7 +1455,7 @@ def render(rotate=None, battery=None):
         except Exception as e:
             print(f"[widget] {name} failed: {e}", flush=True)
 
-    if DASH_DARK:
+    if dark:
         img = ImageOps.invert(img)  # light-on-black for e-ink dark mode
     if rotate in (90, 180, 270):
         img = img.rotate(rotate, expand=True)
@@ -1547,8 +1582,9 @@ class Handler(BaseHTTPRequestHandler):
                 rotate = None
             if DASH_GEOIP_URL:
                 note_kindle_ip(q.get("ip", [""])[0])
+            dark = is_dark()  # once: the header must match the frame
             try:
-                png = render(rotate, parse_battery(q))
+                png = render(rotate, parse_battery(q), dark)
             except Exception as e:
                 print(f"[render] failed: {e}", flush=True)
                 self.send_response(500)
@@ -1557,6 +1593,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "image/png")
             self.send_header("Cache-Control", "no-store")
+            # dashboard.sh does a full refresh when this changes.
+            self.send_header("X-Dash-Dark", "1" if dark else "0")
             self.send_header("Content-Length", str(len(png)))
             self.end_headers()
             self.wfile.write(png)

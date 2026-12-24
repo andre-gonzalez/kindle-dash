@@ -9,7 +9,7 @@ All renderer config is environment variables (in `renderer/.env`; see `.env.exam
 | `KINDLE_W` / `KINDLE_H` | `1024` / `758` | **Landscape** (width ≥ height). Must match your panel — check `cat /sys/class/graphics/fb0/virtual_size` on the device. PW2 = `1024×758`, PW3+/Oasis = `1448×1072`. |
 | `TZ` | `UTC` | IANA tz of the **home** location, e.g. `America/Sao_Paulo`. Drives the clock + all formatted times at home; away from home they follow the current location's zone (see [Location](#location)). |
 | `DASH_ROTATE` | `0` | `0/90/180/270`. Rotates the frame **server-side** — `90` fills a portrait panel mounted sideways (`270` if upside down). |
-| `DASH_DARK` | `0` | `1` = light-on-black (e-ink dark mode; the whole frame is inverted). |
+| `DASH_DARK` | `0` | `1` = light-on-black (e-ink dark mode; the whole frame is inverted). `auto` = dark from sunset to sunrise at the [current location](#location), light during the day. `auto` needs the sun times, so set `DASH_LAT`/`DASH_LON`. If a weather request fails, the last known sun times stay in use; with none since the start, the frame is light. |
 | `DASH_WIDGETS` | all | Comma list of panels to draw, in order: `clock,weather,forecast,agenda,sun,rain,usage,battery`. Drop any to hide it. The legacy name `sunmoon` still works and expands to `sun,rain`. The usage providers (`usage`=Claude, `codex`, `opencode`, `openrouter`) share the bottom strip and split it into one column each. `battery` shows the Kindle's charge in the top-right corner; it needs no config — `dashboard.sh` sends `?battery=&charging=` with each fetch, and the panel stays blank for any other client (e.g. a browser). |
 | `PORT` | `8810` | Host port the container publishes (compose). |
 | `DASH_FONT_DIR` | `/usr/share/fonts/truetype/dejavu` | Where the DejaVu TTFs live (the image ships them). |
@@ -144,7 +144,7 @@ Lists every key (disabled and expired included) and adds up `usage_monthly` — 
 | `DASH_URL` | `http://CHANGE-ME.lan/dash.png?rotate=90` | where the device fetches; set to your renderer |
 | `DASH_PROXY` | — | proxy for the fetch. Set to `http://127.0.0.1:1056` (the KOReader Tailscale plugin's proxy) to fetch over your tailnet, e.g. `DASH_URL=http://servarr:8810/dash.png`. Also starts `tailscaled` if it isn't running. Blank = plain LAN fetch. See [INSTALLATION.md](INSTALLATION.md#3-away-from-home-tailscale). |
 | `TS_BIN` | `/mnt/us/koreader/plugins/tailscale.koplugin/bin` | where the plugin keeps `tailscaled` and its state; only used when `DASH_PROXY` is set |
-| `FULL_EVERY` | `30` | full (flashing) de-ghost refresh every N minute-cycles |
+| `FULL_EVERY` | `30` | full (flashing) de-ghost refresh every N minute-cycles. A switch between light and dark (`DASH_DARK=auto`) also does one. |
 | `LOG` | `/tmp/kindle-dash.log` | script log (kept off-screen) |
 | `IP_URLS` | `http://api.ipify.org http://ifconfig.me/ip` | plain-HTTP services that return the bare public IP, tried in order, for the [geo-IP location](#location). Asked with `curl -4`, direct (not through `DASH_PROXY`), at start, when the Wi-Fi network name changes, and every `IP_EVERY` cycles. Set to empty (`IP_URLS=`) to send no IP. |
 | `IP_EVERY` | `15` | look up the public IP again every N minute-cycles |
