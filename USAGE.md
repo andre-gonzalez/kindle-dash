@@ -15,7 +15,7 @@ sh /mnt/us/extensions/kindledash/stop.sh
 
 ## How it refreshes
 
-`dashboard.sh` fetches `/dash.png` once per minute, **aligned to the top of the minute** so the clock flips with the wall clock instead of drifting. Every `FULL_EVERY` cycles (default 30 min) it does a full flashing refresh to clear e-ink ghosting; in between it uses fast partial refreshes.
+`dashboard.sh` fetches `/dash.png` once per minute, **aligned to the top of the minute** so the clock flips with the wall clock instead of drifting. Every `FULL_EVERY` cycles (default 30 min) it does a full flashing refresh to clear e-ink ghosting; in between it uses fast partial refreshes. With `DASH_DARK=auto` it also does a full refresh when the frame switches between light and dark, at sunset and at sunrise: the renderer sends the mode in the `X-Dash-Dark` response header. An older `dashboard.sh` ignores the header, and a ghost of the old frame can stay until the next full refresh.
 
 Don't go sub-minute: the clock is minute-resolution, so faster only adds ghosting, flicker, and battery drain for no visible change.
 
