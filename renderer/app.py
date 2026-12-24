@@ -1193,18 +1193,21 @@ def w_clock(d, box):
 
 
 def w_weather(d, box, right=None):
-    """Icon, temperature, condition, and the city line away from home (see
-    location_label). The temperature ends left of `right` (default: the box
-    edge): its font shrinks for a long reading like 100° or -10°, so it never
-    runs into the battery that shares its row."""
+    """Icon, feels-like temperature (big), condition with the actual
+    temperature (small), and the city line away from home (see
+    location_label). With no feels-like value, the actual temperature is the
+    big number. The big number ends left of `right` (default: the box edge):
+    its font shrinks for a long reading like 100° or -10°, so it never runs
+    into the battery that shares its row."""
     x, y, w, h = box
     cond, temp, feels = DATA["weather"]
     r = h * 0.32
     cx, cy = x + r * 1.5, y + h * 0.42
-    draw_weather_icon(d, cx, cy, r, cond if temp is not None else "cloudy")
+    big = temp if feels is None else feels
+    draw_weather_icon(d, cx, cy, r, cond if big is not None else "cloudy")
     tx = cx + r + 16
-    if temp is not None:
-        t = f"{round(temp)}°"
+    if big is not None:
+        t = f"{round(big)}°"
         size = h * 0.6
         # Keep the full-size baseline, so a smaller font stays on the same line.
         base = y + _font(True, size).getmetrics()[0]
@@ -1213,8 +1216,8 @@ def w_weather(d, box, right=None):
             size -= 1
         d.text((tx, base), t, font=_font(True, size), fill=0, anchor="ls")
         sub = cond or ""
-        if feels is not None:
-            sub = (sub + f"  feels {round(feels)}°").strip()
+        if feels is not None and temp is not None:
+            sub = (sub + f"  actual {round(temp)}°").strip()
         d.text((tx, y + h * 0.62), sub, font=_font(False, h * 0.16), fill=0)
     else:
         d.text((tx, y + h * 0.3), "weather n/a", font=_font(False, h * 0.18), fill=0)

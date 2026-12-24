@@ -487,6 +487,28 @@ class LocationContract(unittest.TestCase):
 
 
 class RenderContract(unittest.TestCase):
+    def test_weather_shows_feels_like_big_and_actual_small(self):
+        def texts(weather):
+            """[(text, font size)] that w_weather draws."""
+            draw = mock.Mock()
+            draw.textlength.return_value = 0
+            with (
+                mock.patch.object(app, "_font", side_effect=lambda bold, size: mock.Mock(
+                    size=size, getmetrics=lambda: (size, 0))),
+                mock.patch.object(app, "draw_weather_icon"),
+                mock.patch.dict(app.DATA, {"weather": weather, "location": None}),
+            ):
+                app.w_weather(draw, (0, 0, 480, 150))
+            return [(c.args[1], c.kwargs["font"].size) for c in draw.text.call_args_list]
+
+        (big, big_size), (small, small_size) = texts(("rainy", 17.2, 14.6))
+        self.assertEqual((big, small), ("15°", "rainy  actual 17°"))
+        self.assertGreater(big_size, small_size)
+        # One value missing: the other one is the big number, with no small one.
+        self.assertEqual([t for t, _ in texts(("rainy", 17.2, None))], ["17°", "rainy"])
+        self.assertEqual([t for t, _ in texts(("rainy", None, 14.6))], ["15°", "rainy"])
+        self.assertEqual([t for t, _ in texts((None, None, None))], ["weather n/a"])
+
     def test_claude_rows_omit_extra_spend(self):
         usage = {
             "session_pct": 3,
