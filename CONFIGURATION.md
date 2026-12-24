@@ -9,7 +9,7 @@ All renderer config is environment variables (in `renderer/.env`; see `.env.exam
 | `KINDLE_W` / `KINDLE_H` | `1024` / `758` | **Landscape** (width ≥ height). Must match your panel — check `cat /sys/class/graphics/fb0/virtual_size` on the device. PW2 = `1024×758`, PW3+/Oasis = `1448×1072`. |
 | `TZ` | `UTC` | IANA tz, e.g. `America/Sao_Paulo`. Drives the clock + all formatted times. |
 | `DASH_ROTATE` | `0` | `0/90/180/270`. Rotates the frame **server-side** — `90` fills a portrait panel mounted sideways (`270` if upside down). |
-| `DASH_DARK` | `0` | `1` = light-on-black (e-ink dark mode; the whole frame is inverted). |
+| `DASH_DARK` | `0` | `1` = light-on-black (e-ink dark mode; the whole frame is inverted). `auto` = dark from sunset to sunrise, light during the day. `auto` needs the sun times from Home Assistant (`HA_SUN_ENTITY`). If a request fails, the last known sun times stay in use, also after a restart (`/data/sun.json`); the frame is light until the first ones arrive. |
 | `DASH_WIDGETS` | all | Comma list of panels to draw, in order: `clock,weather,forecast,agenda,sun,rain,usage,battery`. Drop any to hide it. The legacy name `sunmoon` still works and expands to `sun,rain`. The usage providers (`usage`=Claude, `codex`, `opencode`, `openrouter`) share the bottom strip and split it into one column each. `battery` shows the Kindle's charge in the top-right corner; it needs no config — `dashboard.sh` sends `?battery=&charging=` with each fetch, and the panel stays blank for any other client (e.g. a browser). |
 | `PORT` | `8810` | Host port the container publishes (compose). |
 | `DASH_FONT_DIR` | `/usr/share/fonts/truetype/dejavu` | Where the DejaVu TTFs live (the image ships them). |
@@ -110,5 +110,5 @@ Lists every key (disabled and expired included) and adds up `usage_monthly` — 
 | Var | Default | Notes |
 |---|---|---|
 | `DASH_URL` | `http://CHANGE-ME.lan/dash.png?rotate=90` | where the device fetches; set to your renderer |
-| `FULL_EVERY` | `30` | full (flashing) de-ghost refresh every N minute-cycles |
+| `FULL_EVERY` | `30` | full (flashing) de-ghost refresh every N minute-cycles. A switch between light and dark (`DASH_DARK=auto`) also does one. |
 | `LOG` | `/tmp/kindle-dash.log` | script log (kept off-screen) |

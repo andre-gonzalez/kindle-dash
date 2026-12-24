@@ -43,10 +43,18 @@ TZINFO = zoneinfo.ZoneInfo(TZ)
 
 # Visual options are server-side (container env) so the device just opens
 # /dash.png with no query string. DASH_ROTATE spins the frame for sideways
-# mounting (0/90/180/270); DASH_DARK inverts to light-on-black; DASH_WIDGETS
-# picks which panels render, in order.
+# mounting (0/90/180/270); DASH_DARK inverts to light-on-black (always, or with
+# "auto" from sunset to sunrise); DASH_WIDGETS picks which panels render, in order.
 DASH_ROTATE = int(os.environ.get("DASH_ROTATE", "0"))
-DASH_DARK = os.environ.get("DASH_DARK", "0").lower() in ("1", "true", "yes", "on")
+
+
+def dark_mode(text):
+    """DASH_DARK as True, False, or "auto"."""
+    text = text.strip().lower()
+    return text if text == "auto" else text in ("1", "true", "yes", "on")
+
+
+DASH_DARK = dark_mode(os.environ.get("DASH_DARK", "0"))
 DASH_WIDGETS = [
     w.strip()
     for w in os.environ.get("DASH_WIDGETS", "clock,weather,forecast,agenda,sun,rain,usage,battery").split(",")
@@ -352,6 +360,59 @@ HA_DATA = {
     "weather": (None, None, None), "forecast": None, "hourly": None,
     "sun": (None, None), "events": None,
 }
+SUN_FILE = os.path.join(STATE_DIR, "sun.json")
+
+
+def load_sun():
+    """(sunrise, sunset) from the state file, or (None, None)."""
+    try:
+        with open(SUN_FILE) as f:
+            rise, sett = json.load(f)
+        return datetime.fromtimestamp(rise, timezone.utc), datetime.fromtimestamp(sett, timezone.utc)
+    except Exception:
+        return None, None
+
+
+def save_sun(sun):
+    os.makedirs(os.path.dirname(SUN_FILE), exist_ok=True)
+    tmp = SUN_FILE + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump([t.timestamp() for t in sun], f)
+    os.replace(tmp, SUN_FILE)
+
+
+# The last known (sunrise, sunset), for DASH_DARK=auto. Unlike HA_DATA["sun"], a
+# failed fetch or a restart keeps it, so the screen does not turn light at night.
+LAST_SUN = load_sun()
+
+
+def remember_sun(sun):
+    """Keep the sun times of a good fetch, in memory and in the state file."""
+    global LAST_SUN
+    if not all(sun) or sun == LAST_SUN:
+        return
+    LAST_SUN = sun
+    try:
+        save_sun(sun)
+    except Exception as e:  # keep them in memory; they are lost on restart
+        print(f"[sun] save failed: {e}", flush=True)
+
+
+def is_dark(now=None):
+    """True if the frame is light-on-black now. With DASH_DARK=auto: from sunset
+    to sunrise, which is when the next sunrise comes before the next sunset.
+    Light while no sun times are known."""
+    if DASH_DARK != "auto":
+        return DASH_DARK
+    if not all(LAST_SUN):
+        return False
+    now = now or datetime.now(timezone.utc)
+    day = timedelta(days=1)
+    # A time in the past (no newer fetch yet) repeats each 24 h. A time in the
+    # future stays as it is, also when it is more than 24 h away: the next
+    # sunset can be, just after a sunset in spring.
+    rise, sett = (t if t > now else t + day * ((now - t) // day + 1) for t in LAST_SUN)
+    return rise < sett
 
 
 def ha_poll_loop():
@@ -364,6 +425,7 @@ def ha_poll_loop():
             "sun": fetch_sun(),
             "events": fetch_events(),
         }
+        remember_sun(HA_DATA["sun"])
         time.sleep(DASH_POLL_MIN * 60)
 
 
@@ -1072,12 +1134,15 @@ USAGE_NAMES = ("usage", "codex", "opencode", "openrouter")
 USAGE_ROWS = 3
 
 
-def render(rotate=None, battery=None):
+def render(rotate=None, battery=None, dark=None):
     # rotate: None → use DASH_ROTATE (the container setting). A ?rotate= query
     # can still override per-request, but the device never needs to.
     # battery: (pct, charging) the device sent with this request, or None.
+    # dark: light-on-black or not; None → is_dark().
     if rotate is None:
         rotate = DASH_ROTATE
+    if dark is None:
+        dark = is_dark()
     W, H = KINDLE_W, KINDLE_H
     img = Image.new("L", (W, H), 255)
     d = ImageDraw.Draw(img)
@@ -1135,7 +1200,7 @@ def render(rotate=None, battery=None):
         except Exception as e:
             print(f"[widget] {name} failed: {e}", flush=True)
 
-    if DASH_DARK:
+    if dark:
         img = ImageOps.invert(img)  # light-on-black for e-ink dark mode
     if rotate in (90, 180, 270):
         img = img.rotate(rotate, expand=True)
@@ -1160,8 +1225,9 @@ class Handler(BaseHTTPRequestHandler):
                 rotate = int(q["rotate"][0]) if "rotate" in q else None
             except ValueError:
                 rotate = None
+            dark = is_dark()  # once: the header must match the frame
             try:
-                png = render(rotate, parse_battery(q))
+                png = render(rotate, parse_battery(q), dark)
             except Exception as e:
                 print(f"[render] failed: {e}", flush=True)
                 self.send_response(500)
@@ -1170,6 +1236,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "image/png")
             self.send_header("Cache-Control", "no-store")
+            # dashboard.sh does a full refresh when this changes.
+            self.send_header("X-Dash-Dark", "1" if dark else "0")
             self.send_header("Content-Length", str(len(png)))
             self.end_headers()
             self.wfile.write(png)

@@ -1,7 +1,13 @@
+import contextlib
 import hashlib
+import http.client
+import io
 import json
+import os
 import pathlib
+import subprocess
 import tempfile
+import threading
 import unittest
 import zoneinfo
 from datetime import datetime, timedelta, timezone
@@ -474,6 +480,197 @@ class RenderContract(unittest.TestCase):
         self.assertEqual(image.format, "PNG")
         self.assertEqual(image.mode, "L")
         self.assertEqual(image.size, (app.KINDLE_W, app.KINDLE_H))
+
+
+class DarkModeContract(unittest.TestCase):
+    """DASH_DARK=auto: dark from sunset to sunrise."""
+
+    BERLIN = zoneinfo.ZoneInfo("Europe/Berlin")
+    # As sun.sun gives them at noon: the next sunrise and the next sunset.
+    RISE = datetime(2026, 7, 20, 5, 7, tzinfo=BERLIN)
+    SET = datetime(2026, 7, 19, 21, 18, tzinfo=BERLIN)
+
+    def at(self, day, hour, minute, second=0):
+        return datetime(2026, 7, day, hour, minute, second, tzinfo=self.BERLIN)
+
+    def auto(self, sun):
+        """DASH_DARK=auto with these last known sun times, and an empty state dir."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        sun_file = str(pathlib.Path(tmp.name, "state", "sun.json"))
+        for name, value in (("DASH_DARK", "auto"), ("LAST_SUN", sun), ("SUN_FILE", sun_file)):
+            patch = mock.patch.object(app, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_env_values(self):
+        for text, mode in (("0", False), ("", False), ("off", False), ("1", True),
+                           ("On", True), ("auto", "auto"), (" AUTO ", "auto")):
+            self.assertEqual(app.dark_mode(text), mode, text)
+
+    def test_fixed_modes_ignore_the_sun(self):
+        for mode in (False, True):
+            with (
+                mock.patch.object(app, "DASH_DARK", mode),
+                mock.patch.object(app, "LAST_SUN", (self.RISE, self.SET)),
+            ):
+                self.assertIs(app.is_dark(self.at(19, 12, 0)), mode)
+                self.assertIs(app.is_dark(self.at(19, 23, 0)), mode)
+
+    def test_auto_switches_at_sunset_and_at_sunrise(self):
+        self.auto((self.RISE, self.SET))
+        self.assertFalse(app.is_dark(self.at(19, 12, 0)))
+        self.assertFalse(app.is_dark(self.at(19, 21, 17, 59)))
+        self.assertTrue(app.is_dark(self.at(19, 21, 18)))
+        self.assertTrue(app.is_dark(self.at(20, 0, 0)))
+        self.assertTrue(app.is_dark(self.at(20, 5, 6, 59)))
+        self.assertFalse(app.is_dark(self.at(20, 5, 7)))
+
+    def test_auto_does_not_switch_back_when_new_sun_times_arrive(self):
+        # Tomorrow's sunset is later (spring): a poll just after today's sunset
+        # gives a next sunset that is more than 24 h away.
+        self.auto((self.RISE, self.at(20, 21, 20)))
+        self.assertTrue(app.is_dark(self.at(19, 21, 18, 30)))
+        # Tomorrow's sunrise is later (autumn), the same just after sunrise.
+        app.LAST_SUN = (self.at(21, 5, 9), self.at(20, 21, 17))
+        self.assertFalse(app.is_dark(self.at(20, 5, 7, 30)))
+
+    def test_auto_repeats_old_sun_times_on_later_days(self):
+        self.auto((self.RISE, self.SET))
+        for day in (21, 25, 31):
+            self.assertFalse(app.is_dark(self.at(day, 12, 0)), day)
+            self.assertTrue(app.is_dark(self.at(day, 23, 0)), day)
+            self.assertTrue(app.is_dark(self.at(day, 3, 0)), day)
+
+    def test_auto_is_light_until_the_first_sun_times(self):
+        self.auto((None, None))
+        self.assertFalse(app.is_dark(self.at(19, 23, 0)))
+
+    def poll(self, sun):
+        app.remember_sun(sun)
+
+    def test_the_poll_loop_keeps_the_last_sun_times_after_a_failed_fetch(self):
+        self.auto((None, None))
+        with (
+            mock.patch.object(app, "fetch_sun", side_effect=[(self.RISE, self.SET), (None, None)]),
+            mock.patch.object(app, "fetch_weather", return_value=(None, None, None)),
+            mock.patch.object(app, "fetch_forecast", return_value=None),
+            mock.patch.object(app, "fetch_hourly", return_value=None),
+            mock.patch.object(app, "fetch_events", return_value=None),
+            mock.patch.object(app, "HA_DATA", {}),
+            mock.patch.object(app.time, "sleep", side_effect=[None, StopIteration]),
+        ):
+            with self.assertRaises(StopIteration):  # after two polls
+                app.ha_poll_loop()
+            self.assertEqual(app.HA_DATA["sun"], (None, None))  # the sun panel shows "--"
+        self.assertEqual(app.LAST_SUN, (self.RISE, self.SET))
+        self.assertTrue(app.is_dark(self.at(19, 23, 0)))
+
+    def test_sun_times_survive_a_restart(self):
+        self.auto((None, None))
+        self.assertEqual(app.load_sun(), (None, None))  # the first start: no file
+        self.poll((self.RISE, self.SET))
+        app.LAST_SUN = app.load_sun()  # a restart
+        self.assertEqual(app.LAST_SUN, (self.RISE, self.SET))
+        self.assertTrue(app.is_dark(self.at(19, 23, 0)))
+        self.assertFalse(app.is_dark(self.at(20, 12, 0)))
+
+    def test_sun_times_are_saved_only_when_they_change(self):
+        self.auto((None, None))
+        with mock.patch.object(app, "save_sun") as save:
+            self.poll((self.RISE, self.SET))
+            self.poll((self.RISE, self.SET))
+            self.assertEqual(save.call_count, 1)
+            self.poll((self.RISE, self.SET + timedelta(days=1)))
+            self.assertEqual(save.call_count, 2)
+
+    def test_a_bad_sun_file_is_ignored(self):
+        self.auto((None, None))
+        path = pathlib.Path(app.SUN_FILE)
+        path.parent.mkdir()
+        for text in ("", "null", "[]", "[1]", "[1, null]", '["a", "b"]', "{}", "[1, 1e99]"):
+            path.write_text(text)
+            self.assertEqual(app.load_sun(), (None, None), text)
+
+    def test_a_failed_save_keeps_the_sun_times_in_memory(self):
+        self.auto((None, None))
+        app.SUN_FILE = "/dev/null/sun.json"  # not a directory
+        with contextlib.redirect_stdout(io.StringIO()) as log:
+            self.poll((self.RISE, self.SET))
+        self.assertIn("[sun] save failed", log.getvalue())
+        self.assertEqual(app.LAST_SUN, (self.RISE, self.SET))
+
+    def test_dash_png_header_matches_the_frame(self):
+        server = app.ThreadingHTTPServer(("127.0.0.1", 0), app.Handler)
+        threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        for mode, header, background in ((False, "0", 255), (True, "1", 0)):
+            conn = http.client.HTTPConnection("127.0.0.1", server.server_address[1], timeout=5)
+            self.addCleanup(conn.close)
+            with mock.patch.object(app, "DASH_DARK", mode), mock.patch.object(app, "DASH_WIDGETS", []):
+                conn.request("GET", "/dash.png")
+                r = conn.getresponse()
+                frame = Image.open(BytesIO(r.read()))
+            self.assertEqual(r.getheader("X-Dash-Dark"), header)
+            self.assertEqual(frame.getpixel((0, 0)), background)
+
+
+class DeviceScriptContract(unittest.TestCase):
+    def full_refreshes(self, modes):
+        """Run dashboard.sh for one cycle per mode, with stubs for the Kindle's
+        commands. Each mode is the renderer's X-Dash-Dark value, None for a
+        renderer that sends no header, or "fail" for a failed fetch. Returns
+        one entry per cycle: "full", "partial", or "none" (nothing painted)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = pathlib.Path(tmp)
+            (tmp / "bin").mkdir()
+            (tmp / "cycle").write_text("0")
+            for n, mode in enumerate(modes):
+                if mode != "fail":
+                    header = "" if mode is None else f"X-Dash-Dark: {mode}\r\n"
+                    (tmp / f"response{n}").write_text(
+                        f"HTTP/1.0 200 OK\r\n{header}Content-Type: image/png\r\n\r\n", newline=""
+                    )
+            stubs = {
+                # curl ... -D <file>: the headers of this cycle's response.
+                "curl": 'n=$(cat "$T/cycle")\n[ -f "$T/response$n" ] || exit 7\n'
+                        'while [ $# -gt 0 ]; do [ "$1" = -D ] && cp "$T/response$n" "$2"; shift; done',
+                "eips": 'echo "$(cat "$T/cycle") $1" >>"$T/painted"',
+                "lipc-get-prop": "exit 1",
+                "lipc-set-prop": "exit 0",
+                # The end of a cycle; stop the script after the last one.
+                "sleep": 'n=$(($(cat "$T/cycle") + 1))\necho "$n" >"$T/cycle"\n'
+                         f'[ "$n" -lt {len(modes)} ] || kill -KILL "$PPID"',
+            }
+            for name, body in stubs.items():
+                path = tmp / "bin" / name
+                path.write_text(f"#!/bin/sh\n{body}\n")
+                path.chmod(0o755)
+            (tmp / "painted").touch()
+            subprocess.run(
+                ["sh", str(ROOT / "kindle/dashboard.sh")], timeout=30, check=False,
+                env={"PATH": f"{tmp}/bin:{os.environ['PATH']}", "T": str(tmp),
+                     "FBINK": "no-fbink", "LOG": str(tmp / "log"), "HEADERS": str(tmp / "headers")},
+            )
+            painted = [line.split() for line in (tmp / "painted").read_text().splitlines()]
+        kinds = {("-c", "-g"): "full", ("-g",): "partial", (): "none"}
+        return [kinds[tuple(a for c, a in painted if c == str(n))] for n in range(len(modes))]
+
+    def test_full_refresh_when_the_mode_changes(self):
+        self.assertEqual(
+            self.full_refreshes(["0", "0", "1", "1", "0"]),
+            ["full", "partial", "full", "partial", "full"],
+        )
+
+    def test_a_failed_fetch_does_not_hide_a_mode_change(self):
+        self.assertEqual(
+            self.full_refreshes(["0", "fail", "1", "fail", "1"]),
+            ["full", "none", "full", "none", "partial"],
+        )
+
+    def test_a_renderer_without_the_header(self):
+        self.assertEqual(self.full_refreshes([None, None, None]), ["full", "partial", "partial"])
 
 
 class ReleaseVersionContract(unittest.TestCase):

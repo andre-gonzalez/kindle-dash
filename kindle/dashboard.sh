@@ -14,6 +14,8 @@
 # device just opens the bare link.
 URL="${DASH_URL:-http://CHANGE-ME.lan/dash.png}"
 IMG="/tmp/dash.png"
+HEADERS="${HEADERS:-/tmp/dash.headers}"  # response headers of the last fetch
+DARK=""            # mode of the last frame: 1 = light-on-black, 0 = black-on-white
 LOG="${LOG:-/tmp/kindle-dash.log}"
 FULL_EVERY=30      # full flashing refresh every N cycles (here: 30 min) to de-ghost
 # 1 = stop the stock Kindle UI so its idle timer can't suspend/lock the device
@@ -94,13 +96,28 @@ fetch() {
   if [ -n "$b" ]; then
     case "$URL" in *\?*) url="$URL&$b" ;; *) url="$URL?$b" ;; esac
   fi
-  curl -s -m 30 -o "$IMG" "$url"
+  curl -s -m 30 -D "$HEADERS" -o "$IMG" "$url"
+}
+
+# Mode of the fetched frame ("1" or "0", from the X-Dash-Dark header), or
+# nothing if the renderer is too old to send it.
+frame_dark() {
+  sed -n 's/^[Xx]-[Dd]ash-[Dd]ark: *\([01]\).*/\1/p' "$HEADERS" 2>/dev/null
 }
 
 i=0
 while true; do
   if fetch; then
-    if [ $((i % FULL_EVERY)) -eq 0 ]; then paint 1; else paint 0; fi
+    full=0
+    [ $((i % FULL_EVERY)) -eq 0 ] && full=1
+    # The switch at sunset/sunrise (DASH_DARK=auto) inverts every pixel, and a
+    # partial refresh would leave a ghost of the old frame.
+    dark=$(frame_dark)
+    if [ -n "$dark" ] && [ "$dark" != "$DARK" ]; then
+      full=1
+      DARK="$dark"
+    fi
+    paint "$full"
   fi
   # re-assert each cycle — the framework can reset it after a while
   lipc-set-prop com.lab126.powerd preventScreenSaver 1 2>/dev/null
