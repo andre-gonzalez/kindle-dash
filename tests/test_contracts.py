@@ -289,6 +289,26 @@ class LocationContract(unittest.TestCase):
             self.assertEqual(app.locate("1.1.1.1"), (LISBON, 5.0))
             self.assertEqual(get.call_count, 1)  # the own IP is cached
 
+    def test_a_new_home_ip_from_the_isp_is_still_home(self):
+        with (
+            mock.patch.object(app.requests, "get") as get,
+            mock.patch.object(app, "geoip_lookup", return_value=(LISBON, 5.0)),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            app._OWN_IP = (time.time() - 600, "8.8.8.8")  # looked up 10 minutes ago
+            # The Kindle did not see the change yet: its old home IP is home.
+            get.return_value = mock.Mock(text="9.9.9.9")
+            self.assertEqual(app.locate("8.8.8.8")[0], HOME)
+            get.assert_not_called()
+            # It sends the new IP: the renderer looks up its own IP again.
+            self.assertEqual(app.locate("9.9.9.9")[0], HOME)
+            self.assertEqual(get.call_count, 1)
+            # A failed lookup of the own IP keeps the last known one.
+            app._OWN_IP = (time.time() - 600, "9.9.9.9")
+            get.side_effect = app.requests.ConnectionError("x")
+            self.assertEqual(app.locate("1.1.1.1")[0], LISBON)
+            self.assertEqual(app.locate("9.9.9.9")[0], HOME)
+
     def test_geoip_location_sets_the_last_location(self):
         app.set_geo_location(LISBON, fetched=time.time() - 60)
         self.assertEqual(app.current_location(), LISBON)

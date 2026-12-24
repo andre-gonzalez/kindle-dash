@@ -296,11 +296,11 @@ def local_tz():
 # for GEOIP_CACHE_SEC (well under the 24 h that the ipapi.co terms allow).
 GEOIP_CACHE_SEC = 12 * 3600
 GEOIP_RETRY_SEC = 15 * 60  # after a failed lookup, for the same IP
-OWN_IP_SEC = 30 * 60       # how long the renderer's own public IP is reused
+OWN_IP_MIN_SEC = 60        # the shortest time between lookups of the renderer's own IP
 KINDLE_IP = None
 GEOIP_WAKE = threading.Event()
 _GEOIP_CACHE = {}  # ip -> (fetched_at, location-or-None)
-_OWN_IP = (0.0, None)
+_OWN_IP = (0.0, None)  # (looked up at, the renderer's last known own public IP)
 
 
 def public_ip(text):
@@ -354,25 +354,29 @@ def geoip_lookup(ip, now=None):
 
 
 def own_public_ip(now=None):
-    """The renderer's own public IPv4 (cached for OWN_IP_SEC), or None."""
+    """The renderer's own public IPv4, looked up at most once in OWN_IP_MIN_SEC.
+    A failed lookup gives the last known one, or None."""
     global _OWN_IP
     now = now or time.time()
-    if _OWN_IP[1] and now - _OWN_IP[0] < OWN_IP_SEC:
+    if now - _OWN_IP[0] < OWN_IP_MIN_SEC:
         return _OWN_IP[1]
+    own = _OWN_IP[1]
     try:
         r = requests.get(DASH_PUBLIC_IP_URL, timeout=8)
         r.raise_for_status()
-        _OWN_IP = (now, public_ip(r.text))
+        own = public_ip(r.text) or own
     except Exception as e:
         print(f"[geoip] own IP lookup failed: {e}", flush=True)
-        _OWN_IP = (now, None)
-    return _OWN_IP[1]
+    _OWN_IP = (now, own)
+    return own
 
 
 def locate(ip):
     """(location-or-None, fetched_at) for the Kindle at ip: home when ip is the
     renderer's own public IP (the home network), else the geo-IP location."""
-    if HOME and ip == own_public_ip():
+    # The last known own IP first, then a new lookup: the ISP can change the
+    # home IP, and the Kindle and the renderer see the change at different times.
+    if HOME and (ip == _OWN_IP[1] or ip == own_public_ip()):
         return HOME, time.time()
     return geoip_lookup(ip)
 
@@ -383,8 +387,8 @@ def geoip_loop():
         if KINDLE_IP:
             loc, fetched = locate(KINDLE_IP)
             set_geo_location(loc, fetched)
-        # Wake on a new IP; else look again, for a changed own IP or an expired entry.
-        GEOIP_WAKE.wait(OWN_IP_SEC)
+        # Wake on a new IP; else look again, after a failed lookup or for an expired entry.
+        GEOIP_WAKE.wait(GEOIP_RETRY_SEC)
 
 
 # --- Home Assistant helpers ------------------------------------------------

@@ -49,7 +49,7 @@ Away from home, the clock, the agenda day, the sun times, the rain hours, and th
 | Var | Default | Notes |
 |---|---|---|
 | `DASH_GEOIP_URL` | `https://ipapi.co/{ip}/json/` | geo-IP lookup; `{ip}` is the Kindle's address. Another service must answer in the ipapi.co JSON format (`latitude`, `longitude`, `timezone`, `city`, `error`). Blank = geo-IP off (the `ip=` value is ignored). |
-| `DASH_PUBLIC_IP_URL` | `https://api.ipify.org` | the renderer's own public **IPv4** as plain text, for home detection (asked at most every 30 minutes) |
+| `DASH_PUBLIC_IP_URL` | `https://api.ipify.org` | the renderer's own public **IPv4** as plain text, for home detection (asked only when the Kindle's IP is not the known home IP, at most once a minute) |
 | `DASH_GEOIP_USER_AGENT` | `kindle-dash` | ipapi.co rate-limits the default `python-requests` User-Agent |
 
 Set or clear the override on the [`/location` page](USAGE.md#set-the-location-by-hand-travel). Its city search uses the [Open-Meteo geocoding API](https://open-meteo.com/en/docs/geocoding-api) (free, no key; `GEOCODING_URL` overrides the endpoint). The override and the last known location persist in `location.json` in the state dir (`/data`), so a restart keeps them.
