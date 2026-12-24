@@ -317,8 +317,11 @@ def parse_open_meteo(data, now=None, tz=None):
     try:
         days = zip(daily["time"], daily["weather_code"],
                    daily["temperature_2m_max"], daily["temperature_2m_min"])
+        # Every day starts at midnight in the offset of now, also after a DST
+        # change: with tz, a day after the autumn change is 23:00 the day before.
+        day_tz = timezone(timedelta(seconds=data.get("utc_offset_seconds") or 0))
         forecast = [
-            (datetime.fromtimestamp(t, tz).strftime("%a"), wmo_condition(code),
+            (datetime.fromtimestamp(t, day_tz).strftime("%a"), wmo_condition(code),
              _num(hi), _num(lo))
             for t, code, hi, lo in days
         ][:FORECAST_DAYS] or None
@@ -445,7 +448,9 @@ def fetch_ics(n, url, start):
     try:
         r = requests.get(url, timeout=15)
         r.raise_for_status()
-        return parse_ics(r.text, start)
+        # The bytes, not r.text: iCal is UTF-8, but requests reads a text/*
+        # response with no charset as Latin-1.
+        return parse_ics(r.content, start)
     except requests.HTTPError as e:
         print(f"[ics] calendar {n} failed: HTTP {e.response.status_code}", flush=True)
     except Exception as e:
